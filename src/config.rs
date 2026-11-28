@@ -423,7 +423,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().display();
         let job = |name: &str| {
-            format!("[[job]]\nname = \"{name}\"\nmode = \"backup\"\nbucket = \"b\"\nsource = \"{src}\"\n")
+            format!(
+                "[[job]]\nname = \"{name}\"\nmode = \"backup\"\nbucket = \"b\"\nsource = \"{src}\"\n"
+            )
         };
         std::fs::create_dir(dir.path().join("jobs.d")).unwrap();
         std::fs::write(dir.path().join("jobs.d/b.toml"), job("b")).unwrap();
@@ -431,14 +433,22 @@ mod tests {
         std::fs::write(dir.path().join("jobs.d/notes.txt"), "ignored").unwrap();
         std::fs::write(dir.path().join("extra.toml"), job("c")).unwrap();
         let main = dir.path().join("config.toml");
-        std::fs::write(&main, format!("include = [\"jobs.d\", \"extra.toml\"]\n{}", job("main"))).unwrap();
+        std::fs::write(
+            &main,
+            format!("include = [\"jobs.d\", \"extra.toml\"]\n{}", job("main")),
+        )
+        .unwrap();
 
         let cfg = Config::load(&main, true).unwrap();
         let names: Vec<_> = cfg.jobs.iter().map(|j| j.name.as_str()).collect();
         assert_eq!(names, ["main", "a", "b", "c"]);
 
         // Included files hold jobs only, and job names stay unique across files.
-        std::fs::write(dir.path().join("jobs.d/c.toml"), "[encryption]\ntype = \"none\"\n").unwrap();
+        std::fs::write(
+            dir.path().join("jobs.d/c.toml"),
+            "[encryption]\ntype = \"none\"\n",
+        )
+        .unwrap();
         assert!(Config::load(&main, true).is_err());
         std::fs::write(dir.path().join("jobs.d/c.toml"), job("a")).unwrap();
         assert!(Config::load(&main, true).is_err());
