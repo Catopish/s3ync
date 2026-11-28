@@ -9,12 +9,24 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Extra job files: a path to a `.toml` file, or a directory whose `*.toml` files are
+    /// read in name order. Relative paths are resolved against this config's directory.
+    #[serde(default)]
+    pub include: Vec<PathBuf>,
     #[serde(default)]
     pub global: Global,
     #[serde(default)]
     pub encryption: Encryption,
     #[serde(rename = "job", default)]
     pub jobs: Vec<Job>,
+}
+
+/// An included file: jobs only, so a drop-in can't change `[global]` or `[encryption]`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobsFile {
+    #[serde(rename = "job", default)]
+    jobs: Vec<Job>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -168,6 +180,16 @@ impl Config {
             .with_context(|| format!("reading config {}", path.display()))?;
         let mut cfg: Config =
             toml::from_str(&raw).with_context(|| format!("parsing config {}", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        for inc in cfg.include.clone() {
+            for file in include_files(&base.join(inc))? {
+                let raw = std::fs::read_to_string(&file)
+                    .with_context(|| format!("reading include {}", file.display()))?;
+                let part: JobsFile = toml::from_str(&raw)
+                    .with_context(|| format!("parsing include {}", file.display()))?;
+                cfg.jobs.extend(part.jobs);
+            }
+        }
         cfg.validate(check_sources)?;
         Ok(cfg)
     }
@@ -254,6 +276,27 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// A file as is, or a directory's `*.toml` files sorted by name.
+fn include_files(path: &Path) -> Result<Vec<PathBuf>> {
+    if !path.is_dir() {
+        if !path.is_file() {
+            bail!("include {} does not exist", path.display());
+        }
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut files = Vec::new();
+    for entry in
+        std::fs::read_dir(path).with_context(|| format!("reading include {}", path.display()))?
+    {
+        let p = entry?.path();
+        if p.is_file() && p.extension().is_some_and(|e| e == "toml") {
+            files.push(p);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// "/a/b" -> "a/b/", "" -> "".
@@ -373,6 +416,36 @@ mod tests {
         let mut cfg: Config =
             toml::from_str(&toml.replace("identity = \"/nonexistent/age.key\"", "")).unwrap();
         assert!(cfg.validate(true).is_err(), "age without keys");
+    }
+
+    #[test]
+    fn includes_jobs_from_files_and_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().display();
+        let job = |name: &str| {
+            format!("[[job]]\nname = \"{name}\"\nmode = \"backup\"\nbucket = \"b\"\nsource = \"{src}\"\n")
+        };
+        std::fs::create_dir(dir.path().join("jobs.d")).unwrap();
+        std::fs::write(dir.path().join("jobs.d/b.toml"), job("b")).unwrap();
+        std::fs::write(dir.path().join("jobs.d/a.toml"), job("a")).unwrap();
+        std::fs::write(dir.path().join("jobs.d/notes.txt"), "ignored").unwrap();
+        std::fs::write(dir.path().join("extra.toml"), job("c")).unwrap();
+        let main = dir.path().join("config.toml");
+        std::fs::write(&main, format!("include = [\"jobs.d\", \"extra.toml\"]\n{}", job("main"))).unwrap();
+
+        let cfg = Config::load(&main, true).unwrap();
+        let names: Vec<_> = cfg.jobs.iter().map(|j| j.name.as_str()).collect();
+        assert_eq!(names, ["main", "a", "b", "c"]);
+
+        // Included files hold jobs only, and job names stay unique across files.
+        std::fs::write(dir.path().join("jobs.d/c.toml"), "[encryption]\ntype = \"none\"\n").unwrap();
+        assert!(Config::load(&main, true).is_err());
+        std::fs::write(dir.path().join("jobs.d/c.toml"), job("a")).unwrap();
+        assert!(Config::load(&main, true).is_err());
+        std::fs::remove_file(dir.path().join("jobs.d/c.toml")).unwrap();
+
+        std::fs::write(&main, "include = [\"missing.d\"]\n").unwrap();
+        assert!(Config::load(&main, true).is_err());
     }
 
     #[test]

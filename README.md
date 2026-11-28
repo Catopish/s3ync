@@ -141,6 +141,18 @@ Exclude patterns are gitignore-like: `*.tmp` matches at any depth, `dir/` matche
 directory and everything in it, a pattern containing `/` (like `build/out`) is anchored
 to `source`.
 
+### Includes
+
+Jobs can live in separate files. `include` takes files or directories (every `*.toml`
+in it, in name order), relative to the main config:
+
+```toml
+include = ["jobs.d"]   # e.g. jobs.d/gitea.toml with its own [[job]] entries
+```
+
+Included files may only contain `[[job]]` entries; `[global]` and `[encryption]` stay in
+the main config. Job names must be unique across all files.
+
 ### Encryption
 
 With an `[encryption]` section every job's objects are encrypted with age before they
